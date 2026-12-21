@@ -355,10 +355,8 @@ class MigrateDependenciesToVersionCatalogKotlinDSLTest implements RewriteTest {
         );
     }
 
-    /// When a version catalog already exists, the recipe will not modify it.
-    /// This is the current behavior - merging is not yet implemented.
     @Test
-    void whenVersionCatalogAlreadyExists() {
+    void referenceOnlyLibrariesOfExistingCatalog() {
         rewriteRun(
           toml(
             """
@@ -381,6 +379,7 @@ class MigrateDependenciesToVersionCatalogKotlinDSLTest implements RewriteTest {
               }
 
               dependencies {
+                  implementation("com.google.guava:guava:31.0-jre")
                   implementation("org.springframework:spring-core:5.3.0")
                   testImplementation("junit:junit:4.13.2")
               }
@@ -395,8 +394,9 @@ class MigrateDependenciesToVersionCatalogKotlinDSLTest implements RewriteTest {
               }
 
               dependencies {
-                  implementation(libs.spring.core)
-                  testImplementation(libs.junit)
+                  implementation(libs.guava)
+                  implementation("org.springframework:spring-core:5.3.0")
+                  testImplementation("junit:junit:4.13.2")
               }
               """,
             spec -> spec.path("build.gradle.kts")
@@ -448,6 +448,507 @@ class MigrateDependenciesToVersionCatalogKotlinDSLTest implements RewriteTest {
               [libraries]
               log4j12-api = { group = "org.apache.logging.log4j", name = "log4j-1.2-api", version.ref = "log4j12-api" }
               junit-jupiter-api = { group = "org.junit.jupiter", name = "junit-jupiter-api", version.ref = "junit-jupiter-api" }
+              """,
+            spec -> spec.path("gradle/libs.versions.toml")
+          )
+        );
+    }
+
+    @Test
+    void qualifyAliasesWithGroupWhenArtifactIdsClash() {
+        rewriteRun(
+          buildGradleKts(
+            """
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              dependencies {
+                  compileOnly("io.dropwizard.metrics:metrics-core:3.2.5")
+                  compileOnly("io.dropwizard.metrics5:metrics-core:5.0.0-rc17")
+              }
+              """,
+            """
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              dependencies {
+                  compileOnly(libs.dropwizard.metrics.core)
+                  compileOnly(libs.dropwizard.metrics5.core)
+              }
+              """,
+            spec -> spec.path("build.gradle.kts")
+          ),
+          toml(
+            doesNotExist(),
+            """
+              [versions]
+              dropwizard-metrics-core = "3.2.5"
+              dropwizard-metrics5-core = "5.0.0-rc17"
+
+              [libraries]
+              dropwizard-metrics-core = { group = "io.dropwizard.metrics", name = "metrics-core", version.ref = "dropwizard-metrics-core" }
+              dropwizard-metrics5-core = { group = "io.dropwizard.metrics5", name = "metrics-core", version.ref = "dropwizard-metrics5-core" }
+              """,
+            spec -> spec.path("gradle/libs.versions.toml")
+          )
+        );
+    }
+
+    @Test
+    void keepDeclaredVersionWhenProjectsDisagree() {
+        rewriteRun(
+          settingsGradle(
+            """
+              rootProject.name = "test"
+              include("a")
+              include("b")
+              """,
+            spec -> spec.path("settings.gradle.kts")
+          ),
+          buildGradleKts(
+            """
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              dependencies {
+                  testImplementation("junit:junit:3.8.1")
+              }
+              """,
+            spec -> spec.path("a/build.gradle.kts")
+          ),
+          buildGradleKts(
+            """
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              dependencies {
+                  testImplementation("junit:junit:4.13.1")
+              }
+              """,
+            """
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              dependencies {
+                  testImplementation(libs.junit)
+              }
+              """,
+            spec -> spec.path("b/build.gradle.kts")
+          ),
+          toml(
+            doesNotExist(),
+            """
+              [versions]
+              junit = "4.13.1"
+
+              [libraries]
+              junit = { group = "junit", name = "junit", version.ref = "junit" }
+              """,
+            spec -> spec.path("gradle/libs.versions.toml")
+          )
+        );
+    }
+
+    @Test
+    void keepVersionPropertyReferencedByUnmigratedDeclaration() {
+        rewriteRun(
+          properties(
+            """
+              junit3Version=3.8.1
+              junit4Version=4.13.1
+              """,
+            """
+              junit3Version=3.8.1
+              """,
+            spec -> spec.path("gradle.properties")
+          ),
+          settingsGradle(
+            """
+              rootProject.name = "test"
+              include("a")
+              include("b")
+              """,
+            spec -> spec.path("settings.gradle.kts")
+          ),
+          buildGradleKts(
+            """
+              val junit3Version: String by project
+
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              dependencies {
+                  testImplementation("junit:junit:$junit3Version")
+              }
+              """,
+            spec -> spec.path("a/build.gradle.kts")
+          ),
+          buildGradleKts(
+            """
+              val junit4Version: String by project
+
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              dependencies {
+                  testImplementation("junit:junit:$junit4Version")
+              }
+              """,
+            """
+
+
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              dependencies {
+                  testImplementation(libs.junit)
+              }
+              """,
+            spec -> spec.path("b/build.gradle.kts")
+          ),
+          toml(
+            doesNotExist(),
+            """
+              [versions]
+              junit = "4.13.1"
+
+              [libraries]
+              junit = { group = "junit", name = "junit", version.ref = "junit" }
+              """,
+            spec -> spec.path("gradle/libs.versions.toml")
+          )
+        );
+    }
+
+    @Test
+    void doNotMigrateVersionsFromScriptVariables() {
+        rewriteRun(
+          buildGradleKts(
+            """
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              val junitVersion = "4.13.2"
+
+              dependencies {
+                  implementation("com.google.guava:guava:33.0.0-jre")
+                  testImplementation("junit:junit:$junitVersion")
+              }
+              """,
+            """
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              val junitVersion = "4.13.2"
+
+              dependencies {
+                  implementation(libs.guava)
+                  testImplementation("junit:junit:$junitVersion")
+              }
+              """,
+            spec -> spec.path("build.gradle.kts")
+          ),
+          toml(
+            doesNotExist(),
+            """
+              [versions]
+              guava = "33.0.0-jre"
+
+              [libraries]
+              guava = { group = "com.google.guava", name = "guava", version.ref = "guava" }
+              """,
+            spec -> spec.path("gradle/libs.versions.toml")
+          )
+        );
+    }
+
+    @Test
+    void doNotMigrateDependenciesConfiguredForOtherProjects() {
+        rewriteRun(
+          settingsGradle(
+            """
+              rootProject.name = "test"
+              include("a")
+              """,
+            spec -> spec.path("settings.gradle.kts")
+          ),
+          buildGradleKts(
+            """
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              dependencies {
+                  implementation("org.slf4j:slf4j-api:2.0.13")
+              }
+
+              subprojects {
+                  apply(plugin = "java")
+                  repositories {
+                      mavenCentral()
+                  }
+                  dependencies {
+                      implementation("com.google.guava:guava:33.0.0-jre")
+                  }
+              }
+              """,
+            """
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              dependencies {
+                  implementation(libs.slf4j.api)
+              }
+
+              subprojects {
+                  apply(plugin = "java")
+                  repositories {
+                      mavenCentral()
+                  }
+                  dependencies {
+                      implementation("com.google.guava:guava:33.0.0-jre")
+                  }
+              }
+              """,
+            spec -> spec.path("build.gradle.kts")
+          ),
+          buildGradleKts(
+            "",
+            spec -> spec.path("a/build.gradle.kts")
+          ),
+          toml(
+            doesNotExist(),
+            """
+              [versions]
+              slf4j-api = "2.0.13"
+
+              [libraries]
+              slf4j-api = { group = "org.slf4j", name = "slf4j-api", version.ref = "slf4j-api" }
+              """,
+            spec -> spec.path("gradle/libs.versions.toml")
+          )
+        );
+    }
+
+    @Test
+    void migrateDependenciesInConfigureOfTaskProvider() {
+        rewriteRun(
+          buildGradleKts(
+            """
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              tasks.named("compileJava").configure {
+                  project.dependencies {
+                      implementation("com.google.guava:guava:33.0.0-jre")
+                  }
+              }
+              """,
+            """
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              tasks.named("compileJava").configure {
+                  project.dependencies {
+                      implementation(libs.guava)
+                  }
+              }
+              """,
+            spec -> spec.path("build.gradle.kts")
+          ),
+          toml(
+            doesNotExist(),
+            """
+              [versions]
+              guava = "33.0.0-jre"
+
+              [libraries]
+              guava = { group = "com.google.guava", name = "guava", version.ref = "guava" }
+              """,
+            spec -> spec.path("gradle/libs.versions.toml")
+          )
+        );
+    }
+
+    @Test
+    void doNotMigrateVersionPropertyShadowedByScriptVariable() {
+        rewriteRun(
+          properties(
+            """
+              junitVersion=4.12
+              """,
+            spec -> spec.path("gradle.properties")
+          ),
+          buildGradleKts(
+            """
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              val junitVersion = "4.13.2"
+
+              dependencies {
+                  testImplementation("junit:junit:$junitVersion")
+              }
+              """,
+            spec -> spec.path("build.gradle.kts")
+          )
+        );
+    }
+
+    @Test
+    void doNotMigrateVersionPropertyShadowedByExtraDelegate() {
+        rewriteRun(
+          properties(
+            """
+              junitVersion=4.12
+              """,
+            spec -> spec.path("gradle.properties")
+          ),
+          buildGradleKts(
+            """
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              val junitVersion by extra("4.13.2")
+
+              dependencies {
+                  testImplementation("junit:junit:$junitVersion")
+              }
+              """,
+            spec -> spec.path("build.gradle.kts")
+          )
+        );
+    }
+
+    @Test
+    void keepPropertyReadThroughExtraPropertiesDelegate() {
+        rewriteRun(
+          properties(
+            """
+              junitVersion=4.13.2
+              """,
+            spec -> spec.path("gradle.properties")
+          ),
+          buildGradleKts(
+            """
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              val junitVersion: String by project.extra
+
+              dependencies {
+                  testImplementation("junit:junit:$junitVersion")
+              }
+              """,
+            """
+              plugins {
+                  id("java")
+              }
+
+              repositories {
+                  mavenCentral()
+              }
+
+              val junitVersion: String by project.extra
+
+              dependencies {
+                  testImplementation(libs.junit)
+              }
+              """,
+            spec -> spec.path("build.gradle.kts")
+          ),
+          toml(
+            doesNotExist(),
+            """
+              [versions]
+              junit = "4.13.2"
+
+              [libraries]
+              junit = { group = "junit", name = "junit", version.ref = "junit" }
               """,
             spec -> spec.path("gradle/libs.versions.toml")
           )
