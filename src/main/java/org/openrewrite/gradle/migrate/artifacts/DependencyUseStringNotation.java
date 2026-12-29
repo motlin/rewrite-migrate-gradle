@@ -220,43 +220,42 @@ public class DependencyUseStringNotation extends Recipe {
             }
 
             /**
-             * Whether every literal under {@code expression} holds a value that a fresh double quoted literal
-             * spells verbatim. A quote, backslash or dollar has to be escaped, which the rebuilt notation cannot do.
+             * Whether a fresh double quoted literal can hold {@code expression}, either as text or as a reference.
+             * A quote, backslash, dollar or line break has to be escaped, which the rebuilt notation cannot do.
              */
             private boolean isSpellableVerbatim(Expression expression) {
                 if (expression instanceof J.Literal) {
                     Object value = ((J.Literal) expression).getValue();
-                    return !(value instanceof String) ||
-                            ((String) value).chars().noneMatch(c -> c == '"' || c == '\\' || c == '$');
+                    return value == null || value instanceof String &&
+                            ((String) value).chars().noneMatch(c -> c == '"' || c == '\\' || c == '$' || c == '\n' || c == '\r');
                 }
                 if (expression instanceof G.GString) {
                     for (J part : ((G.GString) expression).getStrings()) {
                         J tree = part instanceof G.GString.Value ? ((G.GString.Value) part).getTree() : part;
-                        if (tree instanceof Expression && !isSpellableVerbatim((Expression) tree)) {
+                        if (!(tree instanceof Expression) || !isSpellableVerbatim((Expression) tree)) {
                             return false;
                         }
                     }
+                    return true;
                 }
-                return true;
+                return expression instanceof J.Identifier || expression instanceof J.FieldAccess;
             }
 
             private @Nullable String coerceToStringNotation(Expression expression) {
                 if (expression instanceof J.Literal) {
                     return (String) ((J.Literal) expression).getValue();
                 } else if (expression instanceof J.Identifier) {
-                    return "$" + ((J.Identifier) expression).getSimpleName();
+                    return "$" + expression.printTrimmed(getCursor());
+                } else if (expression instanceof J.FieldAccess) {
+                    return "${" + expression.printTrimmed(getCursor()) + "}";
                 } else if (expression instanceof G.GString) {
                     List<J> str = ((G.GString) expression).getStrings();
                     StringBuilder sb = new StringBuilder();
                     for (J valuePart : str) {
                         if (valuePart instanceof Expression) {
                             sb.append(coerceToStringNotation((Expression) valuePart));
-                        } else if (valuePart instanceof G.GString.Value) {
-                            J tree = ((G.GString.Value) valuePart).getTree();
-                            if (tree instanceof Expression) {
-                                sb.append(coerceToStringNotation((Expression) tree));
-                            }
-                            //Can it be something else? If so, what?
+                        } else {
+                            sb.append(valuePart.print(getCursor()));
                         }
                     }
                     return sb.toString();
